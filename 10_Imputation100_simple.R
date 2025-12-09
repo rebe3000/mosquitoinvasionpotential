@@ -1,4 +1,11 @@
-### === Random Forest Introduction Probability – 100x Imputation + Averaging ===
+# Appendix S3
+# Trait based assessment of the invasion potential of disease vector mosquitoes
+# Pabst, R., Sousa, C.A., Capinha, C. (2025)
+# R script for imputation with missForest, LOOCV with random forest models,
+# and extraction of evaluation metrics, variable importance, and partial dependence plots
+# Last updated: 2025-09-12
+#
+# --- Load libraries ---
 library(randomForest)
 library(missForest)
 library(caret)
@@ -19,14 +26,11 @@ library(ecospat)
 library(kableExtra)
 library(ggpp)
 library(tidyverse)
+library(here)
 
 rm(list = ls())
-# --- Helper functions ---
-pdf_safe <- function(...) {
-  tryCatch(ggsave(device = cairo_pdf, ...),
-           error = function(e) ggsave(device = "pdf", ...))
-}
 
+# ---- Helper functions ----
 as_yesno_factor <- function(y) {
   if (is.factor(y)) {
     if (!all(levels(y) %in% c("No","Yes"))) {
@@ -43,9 +47,8 @@ as_yesno_factor <- function(y) {
 }
 
 
-# --- Load data ---
-output_folder <- "/Users/rebeccapabst/Desktop/IGOT/10_2.Articletraits/FiguresTEST"
-traits_main <- read.csv("/Users/rebeccapabst/Desktop/IGOT/10_2.Articletraits/main_files/traits_datasheet.csv")
+# ---- Load data ----
+traits_main <- read.csv("traits_datasheet.csv")
 
 factor_vars <- c("asia_native","europe_native", "africa_native","northamerica_native", 
                  "australia_native","southamerica_native","Oviposition_in_natural_habitat",
@@ -109,7 +112,7 @@ rename_traits <- c(
 )
 
 
-# --- Model definitions ---
+# ---- Model definitions ----
 model_defs <- list(
   list(id="model1", response=trait_vars$Introduced, response_name="Introduced"),
   list(id="model2", response=trait_vars$Introduced_post50, response_name="Introduced_after_1950"),
@@ -117,15 +120,19 @@ model_defs <- list(
   list(id="model4", response=trait_vars$Established_post50, response_name="Established_after_1950")
 )
 
-# --- Storage ---
-n_runs <- 100
+# ---- Storage ----
+#test run
+n_runs = 3
+#n_runs = 100
+
 all_results <- list()
 imputation_errors <- data.frame(
   run = integer(),
   NRMSE = numeric(),
   PFC = numeric()
 )
-# === MAIN LOOP ===
+
+# ---- Main loop ----
 for (r in 1:n_runs) {
   message("\n==== RUN ", r, " of ", n_runs, " ====")
   set.seed(r)
@@ -138,18 +145,37 @@ for (r in 1:n_runs) {
     PFC = imp$OOBerror[2] 
   ))
   traits_filled <- imp$ximp %>% mutate(across(all_of(factor_vars), as.factor))
-
-
-
+  x_final <- traits_filled %>% select(-host_ave_prop, -Oviposition_in_natural_habitat)
   
   # ---- Correlation filtering ----
-  #x_raw <- traits_filled %>% select(-all_of(categorical_vars)) %>%
-  #  mutate(across(everything(), as.numeric))
-  #cor_mat <- cor(x_raw)
-  #high_corr <- findCorrelation(cor_mat, cutoff=0.7, names=TRUE, exact=TRUE)
-  #x_vif <- x_raw %>% select(-any_of(high_corr))
-  #vif_res <- vifstep(x_vif, th=5)
-  x_final <- traits_filled %>% select(-host_ave_prop, Oviposition_in_natural_habitat)
+  x_raw <- traits_filled %>% select(-all_of(categorical_vars)) %>%
+    mutate(across(everything(), as.numeric))
+  cor_mat <- cor(x_raw)
+  high_corr <- findCorrelation(cor_mat, cutoff=0.7, names=TRUE, exact=TRUE)
+  x_vif <- x_raw %>% select(-any_of(high_corr))
+  vif_res <- vifstep(x_vif, th=5)
+  cor_mat <- cor(x_vif)
+  
+  # extract the right&pretty variable names for the plot
+  new_names <- ifelse(
+    colnames(cor_mat) %in% names(rename_traits),
+    rename_traits[colnames(cor_mat)],
+    colnames(cor_mat))
+  
+  # Assign new names
+  colnames(cor_mat) <- new_names
+  rownames(cor_mat) <- new_names
+  
+  corrplot(
+    cor_mat,
+    method = "color",
+    tl.col = "black",
+    tl.srt = 45,
+    addCoef.col = "black",
+    number.cex = 0.4,
+    tl.cex = 0.7,
+    mar = c(0,0.5,1,1)   # optional margin tweak
+  )
   
   run_out <- list()
   
@@ -226,11 +252,11 @@ for (r in 1:n_runs) {
       auc = auc_val
     )
     
-    # ---- Importance ----
+    # ---- Compute importance ----
     imp_df <- data.frame(Variable=names(rf_full$variable.importance),
                          Importance=rf_full$variable.importance)
     
-    # ---- Pdp ----
+    # ---- Compute pdp ----
     vars_for_model <- imp_df %>%
       filter(Importance >= 0.01) %>%
       arrange(desc(Importance)) %>%
@@ -268,7 +294,8 @@ for (r in 1:n_runs) {
   all_results[[r]] <- run_out
 }
 
-# averaging ####
+
+# ---- averaging ----
 # Mean predictions per species & model
 pred_avg <- list()
 for (m in names(all_results[[1]])) {
@@ -347,20 +374,11 @@ importance_avg <- bind_rows(lapply(all_results, function(run) {
 
 head(importance_avg)
 
-# --- Save outputs ---
-write.csv(metrics_avg, file.path(output_folder, "Mean_Model_Metrics.csv"), row.names=FALSE)
-for (m in names(pred_avg)) {
-  write.csv(pred_avg[[m]], file.path(output_folder, paste0("Mean_Predictions_", m, ".csv")), row.names=FALSE)
-}
-write.csv(importance_avg, file.path(output_folder, "Mean_Importance.csv"), row.names=FALSE)
 
 
 
 
-
-
-
-# eval LOOCV ####
+# ---- eval LOOCV----
 # --- 1. Average LOOCV plots (a1 mean±sd, a2 mean counts, a3 all ROCs) ---
 all_combos <- list()
 model_names <- c(
@@ -400,9 +418,7 @@ for (m in names(pred_avg)) {
     theme_pv +
     theme(plot.title = element_text(hjust = 0, size = 8, face = "plain", margin = margin(b = 4)))
   a1
-  # ──────────────────────────────────────────────
-  # 2️⃣  Confusion matrix with mean counts
-  # ──────────────────────────────────────────────
+  # --- 2.  Confusion matrix with mean count ---
   cm_all <- bind_rows(lapply(seq_along(all_results), function(i) {
     run <- all_results[[i]][[m]]
     if (is.null(run) || is.null(run$predictions)) return(NULL)
@@ -438,9 +454,7 @@ for (m in names(pred_avg)) {
     theme_pv
   a2
   
-  # ──────────────────────────────────────────────
-  # 3️⃣  All ROC curves (100 runs)
-  # ──────────────────────────────────────────────
+  # --- 3. All ROC curves (100 runs) ---
   roc_list <- list()
   for (i in seq_along(all_results)) {
     run <- all_results[[i]][[m]]
@@ -491,10 +505,6 @@ for (m in names(pred_avg)) {
   combo <- (a1 + a2 + a3) + plot_layout(guides = "collect") &
     theme(legend.position = "none")
   combo
-  pdf_safe(
-    filename = file.path(output_folder, paste0(m, "_Mean_Evaluation_Plots.pdf")),
-    plot = combo, width = 170, height = 90, units = "mm"
-  )
   
   all_combos[[m]] <- combo
 }
@@ -507,20 +517,20 @@ plot_list_tagged <- Map(function(p, lab) {
 }, plot_list, labs)
 eval_grid <- wrap_plots(plot_list_tagged, ncol = 1) & theme(plot.tag = element_text(size = 12), plot.tag.position = c(-2.9, 0.99))
 eval_grid
-ggsave(
-  file.path(output_folder, "combi_Mean_Evaluation_Plots.pdf"),
-  eval_grid, device = cairo_pdf, width = 120, height = 150, units = "mm" #so wide because of text
-)
 
 
 
-# importance points ####
+
+# ---- importance points ----
 imp_plot <- importance_avg %>%
   group_by(model) %>%
   mutate(Variable = fct_reorder(Variable, mean_importance, .desc = FALSE))
 
 plots_imp <- lapply(split(imp_plot, imp_plot$model), function(df) {
+  # Reorder within each model based on its own mean importance
+  df$Variable <- fct_reorder(df$Variable, df$mean_importance, .desc = FALSE)
   df$Variable_pretty <- dplyr::recode(df$Variable, !!!rename_traits)
+  
   ggplot(df, aes(
     x = mean_importance,
     y = Variable_pretty
@@ -542,7 +552,6 @@ plots_imp <- lapply(split(imp_plot, imp_plot$model), function(df) {
       title = model_names[unique(df$model)]
     ) +
     theme(plot.title = element_text(size = 9, hjust = 0.5))
-  
 })
 
 p_imp_combined <- wrap_plots(plots_imp, ncol = 2) +
@@ -554,190 +563,16 @@ p_imp_combined <- wrap_plots(plots_imp, ncol = 2) +
 
 p_imp_combined
 
-ggsave(file.path(output_folder, "Mean_Variable_Importance_Points_AllModels.pdf"),
-       p_imp_combined, device=cairo_pdf, width=180, height=160, units="mm")
 
 
-
-
-# pdp ####
+# ---- Pdp ----
 avg_col <- "#1B9E77"   # mean line
 bg_col  <- "grey80"    # grey background lines
 
-for (m in names(all_results[[1]])) {
-  message("\nAggregating stored PDPs for ", m)
-  
-  # Combine PDPs from all runs
-  pdp_all <- bind_rows(lapply(seq_along(all_results), function(i) {
-    run <- all_results[[i]][[m]]
-    if (is.null(run) || is.null(run$pdp) || nrow(run$pdp) == 0) return(NULL)
-    run$pdp$run <- i
-    run$pdp
-  }))
-  
-  # === NEW: get variables directly from the precomputed table ===
-  vars_for_model <- importance_avg %>%
-    filter(model == m, mean_importance >= 0.01) %>%
-    arrange(desc(mean_importance)) %>%   # most important first
-    pull(Variable)
-  
-  message("Variables kept for ", m, ": ", paste(vars_for_model, collapse = ", "))
-  
-  # --- CLEAN the PDP structure ---
-  pdp_clean <- bind_rows(lapply(split(pdp_all, pdp_all$Variable), function(df) {
-    feat_col <- df$Variable[1]
-    if (!feat_col %in% vars_for_model) return(NULL)
-    if (!".value" %in% names(df)) names(df)[names(df) == "value"] <- ".value"
-    
-    x_raw <- df[[feat_col]]
-    if (is.factor(x_raw)) x_raw <- as.character(x_raw)
-    suppressWarnings({
-      x_num <- as.numeric(x_raw)
-    })
-    if (all(is.na(x_num)) && !all(is.na(x_raw))) x_num <- as.character(x_raw)
-    
-    tibble(
-      Variable = feat_col,
-      x = x_num,
-      y = df$.value,
-      run = df$run
-    )
-  }))
-  
-  # --- Compute mean ± SD across runs ---
-  pdp_avg <- pdp_clean %>%
-    group_by(Variable, x) %>%
-    summarise(
-      mean_y = mean(y, na.rm = TRUE),
-      sd_y   = sd(y, na.rm = TRUE),
-      .groups = "drop"
-    ) %>%
-    mutate(Pretty = ifelse(Variable %in% names(rename_traits),
-                           rename_traits[Variable], Variable))
-  
-  pdp_clean <- pdp_clean %>%
-    mutate(Pretty = ifelse(Variable %in% names(rename_traits),
-                           rename_traits[Variable], Variable))
-  
-  # --- Keep the variable order consistent with importance ---
-  pdp_avg$Pretty <- factor(pdp_avg$Pretty,
-                           levels = rename_traits[vars_for_model])
-  pdp_clean$Pretty <- factor(pdp_clean$Pretty,
-                             levels = rename_traits[vars_for_model])
-  
-  # --- Plot numeric and categorical variables separately ---
-  num_vars = c("Distribution_native_km2_whole_country_area", "precip_max_native", "tmin_native", "tmax_native", "precip_min_native")
-  cat_vars = c("asia_native", "Oviposition_in_artificial_habitat", "australia_native", "Egg.survives.without.water")
-  
-  num_n = length(unique(pdp_avg$Pretty[pdp_avg$Variable %in% num_vars]))
-  cat_n = length(unique(pdp_avg$Pretty[pdp_avg$Variable %in% cat_vars]))
-  
-  # --- Numeric PDPs ---
-  p_num <- ggplot() +
-    geom_line(
-      data = pdp_clean %>% filter(Variable %in% num_vars),
-      aes(x = x, y = y, group = run),
-      color = bg_col,
-      linewidth = 0.3,
-      alpha = 0.4
-    ) +
-    geom_ribbon(
-      data = pdp_avg %>% filter(Variable %in% num_vars),
-      aes(
-        x = x,
-        ymin = mean_y - sd_y,
-        ymax = mean_y + sd_y
-      ),
-      fill = avg_col,
-      alpha = 0.2
-    ) +
-    geom_line(
-      data = pdp_avg %>% filter(Variable %in% num_vars),
-      aes(x = x, y = mean_y),
-      color = avg_col,
-      linewidth = 0.8
-    ) +
-    facet_wrap( ~ Pretty, scales = "free_x", ncol = num_n) +
-    labs(x = NULL, y = "Predicted probability") +
-    theme_pv +
-    scale_y_continuous(labels = scales::label_number(accuracy = 0.01)) +
-    theme(
-      panel.border = element_rect(
-        colour = "black",
-        fill = NA,
-        linewidth = 0.3
-      ),
-      panel.grid.major = element_blank(),
-      panel.grid.minor = element_blank()
-    )
-  
-  p_num <- p_num +
-    scale_x_continuous(labels = function(x) {
-      if (max(x, na.rm = TRUE) >= 1000) {
-        scales::label_number(scale = 1e-3, suffix = "k")(x)   # 10,000 → 10k
-      } else {
-        scales::label_number(accuracy = 1)(x)                 # show full numbers for small ranges
-      }
-    })
-  
-  print(p_num)
-  # --- Save numeric PDPs ---
-  # pdf_safe(
-  #   filename = file.path(output_folder, paste0(m, "_Numeric_PDPs.pdf")),
-  #   plot = p_num,
-  #   width = max(50, num_n * 50),
-  #   height = 40,
-  #   units = "mm"
-  # )
-  
-  # --- Categorical PDPs ---
-  p_cat <- ggplot() +
-    geom_errorbar(
-      data = pdp_avg %>% filter(Variable %in% cat_vars),
-      aes(
-        x = as.factor(x),
-        ymin = mean_y - sd_y,
-        ymax = mean_y + sd_y
-      ),
-      color = "grey80",
-      width = 0.15,
-      linewidth = 0.7
-    ) +
-    geom_point(
-      data = pdp_avg %>% filter(Variable %in% cat_vars),
-      aes(x = as.factor(x), y = mean_y),
-      color = avg_col,
-      size = 16,
-      shape = 95
-    ) +
-    facet_wrap( ~ Pretty, scales = "free_x", ncol = cat_n) +
-    labs(x = NULL, y = "Predicted probability") +
-    theme_pv +
-    scale_y_continuous(labels = scales::label_number(accuracy = 0.01)) +
-    theme(
-      panel.border = element_rect(
-        colour = "black",
-        fill = NA,
-        linewidth = 0.3
-      ),
-      panel.grid.major = element_blank(),
-      panel.grid.minor = element_blank()
-    )
-  # --- Save categorical PDPs ---
-  # pdf_safe(
-  #   filename = file.path(output_folder, paste0(m, "_Categorical_PDPs.pdf")),
-  #   plot = p_cat,
-  #   width = max(50, cat_n * 50),
-  #   height = 40,
-  #   units = "mm"
-  # )
-}
-
-# pdp model 1 ####
+## ---- pdp model 1 ----
 m="model1"
 for (m in "model1") {
   message("\nAggregating stored PDPs for ", m)
-  
   # Combine PDPs from all runs
   pdp_all <- bind_rows(lapply(seq_along(all_results), function(i) {
     run <- all_results[[i]][[m]]
@@ -746,7 +581,7 @@ for (m in "model1") {
     run$pdp
   }))
   
-  # === NEW: get variables directly from the precomputed table ===
+  # get variables directly from the precomputed table ===
   vars_for_model <- importance_avg %>%
     filter(model == m, mean_importance >= 0.01) %>%
     arrange(desc(mean_importance)) %>%   # most important first
@@ -815,7 +650,7 @@ for (m in "model1") {
       aes(x = x, y = mean_y),
       color = avg_col,
       linewidth = 0.8 ) +
-    facet_wrap(~ Pretty, scales = "free_x", ncol = num_n, switch = "x" ) + 
+    facet_wrap(~ Pretty, scales = "free_x", ncol = num_n, strip.position = "bottom" ) + 
     labs(x = NULL, y = "Predicted probability") + 
     theme_pv + 
     scale_y_continuous(labels = scales::label_number(accuracy = 0.01)) + 
@@ -838,14 +673,6 @@ for (m in "model1") {
     })
   
   print(p_num)
-  # --- Save numeric PDPs ---
-  pdf_safe(
-    filename = file.path(output_folder, paste0(m, "_Numeric_PDPs.pdf")),
-    plot = p_num,
-    width = max(50, num_n * 50),
-    height = 40,
-    units = "mm"
-  )
   
   # --- Categorical PDPs ---
   p_cat <- ggplot() +
@@ -853,7 +680,7 @@ for (m in "model1") {
       aes(x = as.factor(x), y = y,group = run), color = "grey80", size = 16,shape = 95) +
     geom_point(data = pdp_avg %>% filter(Variable %in% cat_vars),
       aes(x = as.factor(x), y = mean_y), color = avg_col, size = 16, shape = 95) +
-    facet_wrap(~ Pretty, scales = "free_x", ncol = cat_n, switch = "x" ) + 
+    facet_wrap(~ Pretty, scales = "free_x", ncol = cat_n, strip.position = "bottom") + 
     labs(x = NULL, y = "Predicted probability") +
     theme_pv +
     scale_y_continuous(labels = scales::label_number(accuracy = 0.01)) +
@@ -866,28 +693,14 @@ for (m in "model1") {
       strip.text.x = element_text(size = 8)  # Adjust text size if needed
     )
   p_cat
-  # --- Save categorical PDPs ---
-  pdf_safe(
-    filename = file.path(output_folder, paste0(m, "_Categorical_PDPs.pdf")),
-    plot = p_cat,
-    width = max(50, cat_n * 50),
-    height = 40,
-    units = "mm"
-  )
-  p_combo = p_cat + p_num + plot_layout(ncol=1)
-  p_combo
   
-  pdf_safe(
-    filename = file.path(output_folder, paste0(m, "_combo_PDPs.pdf")),
-    plot = p_combo,
-    width = 170,
-    height = 80,
-    units = "mm"
-  )
+  p_combo = p_cat + p_num + plot_layout(ncol=1) +   plot_annotation(title = "Model 1 – Introduction")
+  print(p_combo)
+  
 }
 
 
-# pdp model 2 ####
+## ---- pdp model 2 ----
 m="model2"
 for (m in "model2") {
   message("\nAggregating stored PDPs for ", m)
@@ -968,7 +781,7 @@ for (m in "model2") {
     geom_line(data = pdp_avg %>% filter(Variable %in% num_vars), 
               aes(x = x, y = mean_y), 
               color = avg_col, linewidth = 0.8) + 
-    facet_wrap(~ Pretty, scales = "free_x", ncol = num_n, switch = "x" ) + 
+    facet_wrap(~ Pretty, scales = "free_x", ncol = num_n, strip.position = "bottom") + 
     labs(x = NULL, y = "Predicted probability") + 
     theme_pv + 
     scale_y_continuous(labels = scales::label_number(accuracy = 0.01)) + 
@@ -992,22 +805,13 @@ for (m in "model2") {
   
   print(p_num)
   
-  # --- Save numeric PDPs ---
-  pdf_safe(
-    filename = file.path(output_folder, paste0(m, "_Numeric_PDPs.pdf")),
-    plot = p_num,
-    width = 115,
-    height = 40,
-    units = "mm"
-  )
-  
   # --- Categorical PDPs ---
   p_cat <- ggplot() +
     geom_point( data = pdp_clean %>% filter(Variable %in% cat_vars),
                 aes(x = as.factor(x), y = y,group = run), color = "grey80", size = 16,shape = 95) +
     geom_point(data = pdp_avg %>% filter(Variable %in% cat_vars),
                aes(x = as.factor(x), y = mean_y), color = avg_col, size = 16, shape = 95) +
-    facet_wrap(~ Pretty, scales = "free_x", ncol = cat_n, switch = "x" ) + 
+    facet_wrap(~ Pretty, scales = "free_x", ncol = cat_n, strip.position = "bottom") + 
     labs(x = NULL, y = "Predicted probability") +
     theme_pv +
     scale_y_continuous(labels = scales::label_number(accuracy = 0.01)) +
@@ -1020,19 +824,12 @@ for (m in "model2") {
       strip.text.x = element_text(size = 8)  # Adjust text size if needed
     )
   p_cat
-  # --- Save categorical PDPs ---
-  pdf_safe(
-    filename = file.path(output_folder, paste0(m, "_Categorical_PDPs.pdf")),
-    plot = p_cat,
-    width = 170,
-    height = 40,
-    units = "mm"
-  )
-  
+  p_combo = p_cat + p_num + plot_layout(ncol=1) +   plot_annotation(title = "Model 2 – Introduction after 1950")
+  print(p_combo)
 }
 
 
-# pdp model 3 ####
+## ---- pdp model 3 ----
 m="model3"
 for (m in "model3") {
   message("\nAggregating stored PDPs for ", m)
@@ -1113,7 +910,7 @@ for (m in "model3") {
     geom_line(data = pdp_avg %>% filter(Variable %in% num_vars), 
               aes(x = x, y = mean_y), 
               color = avg_col, linewidth = 0.8) + 
-    facet_wrap(~ Pretty, scales = "free_x", ncol = num_n, switch = "x" ) + 
+    facet_wrap(~ Pretty, scales = "free_x", ncol = num_n, strip.position = "bottom") + 
     labs(x = NULL, y = "Predicted probability") + 
     theme_pv + 
     #scale_y_continuous(limits = c(0, 0.4), labels = scales::label_number(accuracy = 0.01)) +
@@ -1138,22 +935,13 @@ for (m in "model3") {
   
   print(p_num)
   
-  # --- Save numeric PDPs ---
-  pdf_safe(
-    filename = file.path(output_folder, paste0(m, "_Numeric_PDPs.pdf")),
-    plot = p_num,
-    width = max(50, num_n * 50),
-    height = 40,
-    units = "mm"
-  )
-  
   # --- Categorical PDPs ---
   p_cat <- ggplot() +
     geom_point( data = pdp_clean %>% filter(Variable %in% cat_vars),
                 aes(x = as.factor(x), y = y,group = run), color = "grey80", size = 16,shape = 95) +
     geom_point(data = pdp_avg %>% filter(Variable %in% cat_vars),
                aes(x = as.factor(x), y = mean_y), color = avg_col, size = 16, shape = 95) +
-    facet_wrap(~ Pretty, scales = "free_x", ncol = cat_n, switch = "x" ) + 
+    facet_wrap(~ Pretty, scales = "free_x", ncol = cat_n, strip.position = "bottom") + 
     labs(x = NULL, y = "Predicted probability") +
     theme_pv +
     scale_y_continuous(labels = scales::label_number(accuracy = 0.01)) +
@@ -1167,33 +955,14 @@ for (m in "model3") {
       strip.text.x = element_text(size = 8)  # Adjust text size if needed
     )
   p_cat
-  
-  # --- Save categorical PDPs ---
-  pdf_safe(
-    filename = file.path(output_folder, paste0(m, "_Categorical_PDPs.pdf")),
-    plot = p_cat,
-    width = max(50, cat_n * 50),
-    height = 40,
-    units = "mm"
-  )
-  
-  p_combo = p_num + p_cat + plot_layout(ncol=2, axes = "collect", widths = c(2, 1))
-  p_combo
-  
-  pdf_safe(
-    filename = file.path(output_folder, paste0(m, "_combo_PDPs.pdf")),
-    plot = p_combo,
-    width =170,
-    height = 40,
-    units = "mm"
-  )
-  
+  p_combo = p_num + p_cat + plot_layout(ncol=2, axes = "collect") +   plot_annotation(title = "Model 3 – Establishment")
+  print(p_combo)
 }
 
 
 
 
-# pdp model 4 ####
+## ---- pdp model 4 ----
 for (m in "model4") {
   message("\nAggregating stored PDPs for ", m)
   
@@ -1273,7 +1042,7 @@ for (m in "model4") {
     geom_line(data = pdp_avg %>% filter(Variable %in% num_vars), 
               aes(x = x, y = mean_y), 
               color = avg_col, linewidth = 0.8) + 
-    facet_wrap(~ Pretty, scales = "free_x", ncol = num_n, switch = "x" ) + 
+    facet_wrap(~ Pretty, scales = "free_x", ncol = num_n, strip.position = "bottom") + 
     labs(x = NULL, y = "Predicted probability") + 
     theme_pv + 
     scale_y_continuous(labels = scales::label_number(accuracy = 0.01)) +
@@ -1297,22 +1066,13 @@ for (m in "model4") {
   
   print(p_num)
   
-  # --- Save numeric PDPs ---
-  pdf_safe(
-    filename = file.path(output_folder, paste0(m, "_Numeric_PDPs.pdf")),
-    plot = p_num,
-    width = max(50, num_n * 50),
-    height = 40,
-    units = "mm"
-  )
-  
   # --- Categorical PDPs ---
   p_cat <- ggplot() +
     geom_point( data = pdp_clean %>% filter(Variable %in% cat_vars),
                 aes(x = as.factor(x), y = y,group = run), color = "grey80", size = 16,shape = 95) +
     geom_point(data = pdp_avg %>% filter(Variable %in% cat_vars),
                aes(x = as.factor(x), y = mean_y), color = avg_col, size = 16, shape = 95) +
-    facet_wrap(~ Pretty, scales = "free_x", ncol = cat_n, switch = "x" ) + 
+    facet_wrap(~ Pretty, scales = "free_x", ncol = cat_n, strip.position = "bottom") + 
     labs(x = NULL, y = "Predicted probability") +
     theme_pv +
     scale_y_continuous(labels = scales::label_number(accuracy = 0.01)) +
@@ -1325,40 +1085,23 @@ for (m in "model4") {
       strip.text.x = element_text(size = 8)  # Adjust text size if needed
     )
   p_cat
-  # --- Save categorical PDPs ---
-  pdf_safe(
-    filename = file.path(output_folder, paste0(m, "_Categorical_PDPs.pdf")),
-    plot = p_cat,
-    width = max(50, cat_n * 50),
-    height = 40,
-    units = "mm"
-  )
-  
-  p_combo = p_num + p_cat + plot_layout(ncol=2, axes = "collect")
-  p_combo
-  
-  pdf_safe(
-    filename = file.path(output_folder, paste0(m, "_combo_PDPs.pdf")),
-    plot = p_combo,
-    width =115,
-    height = 40,
-    units = "mm"
-  )
-  
+
+  p_combo = p_num + p_cat + plot_layout(ncol=2, axes = "collect")  +   plot_annotation(title = "Model 4 – Establishment after 1950")
+  print(p_combo)
 }
 
-# high risk species ####
-pred_introduction = read.csv(file.path(output_folder, paste0("Mean_Predictions_model1.csv")), header = TRUE)
+# ---- high risk species ----
+pred_introduction = pred_avg[[1]]
 head(pred_introduction)
 
-pred_established = read.csv(file.path(output_folder, paste0("Mean_Predictions_model3.csv")), header = TRUE)
+pred_established = pred_avg[[3]]
 head(pred_established)
 
 highrisk_species = pred_introduction %>% 
   filter(True_Label == "No", 
-         mean_pred >= 0.31,
+         mean_pred >= metrics_avg$tss_mean[1],
          Species %in% (pred_established %>% 
-                         filter(mean_pred >= 0.17) %>% 
+                         filter(mean_pred >= metrics_avg$tss_mean[3]) %>% 
                          pull(Species))) %>%
   arrange(desc(mean_pred)) %>%
   pull(Species)
@@ -1366,12 +1109,12 @@ highrisk_species = pred_introduction %>%
 highrisk_species
 cat(highrisk_species, sep = ", ")
 
-#low risk species ####
+# ---- low risk species ----
 lowrisk_species = pred_introduction %>% 
     filter(True_Label == "No", 
-           mean_pred >= 0.31,
+           mean_pred >= metrics_avg$tss_mean[1],
            Species %in% (pred_established %>%
-                           filter(mean_pred < 0.17) %>%
+                           filter(mean_pred < metrics_avg$tss_mean[3]) %>%
                            pull(Species)))%>%
   arrange(desc(mean_pred)) %>% 
   pull(Species)
@@ -1379,10 +1122,10 @@ lowrisk_species = pred_introduction %>%
 lowrisk_species
 cat(lowrisk_species, sep = ", ")
 
-#others
+# ---- others ----
 introducedbutnothighrisk = pred_introduction %>% 
   filter(True_Label == "Yes", 
-         mean_pred <= 0.31) %>%
+         mean_pred <= metrics_avg$tss_mean[1]) %>%
   arrange(desc(mean_pred)) %>%
   pull(Species)
 introducedbutnothighrisk
@@ -1390,7 +1133,8 @@ introducedbutnothighrisk
 
 establishedbutnothighrisk = pred_established %>% 
   filter(True_Label == "Yes", 
-         mean_pred <= 0.17) %>%
+         mean_pred <= metrics_avg$tss_mean[3]) %>%
   arrange(desc(mean_pred)) %>%
   pull(Species)
 establishedbutnothighrisk
+
